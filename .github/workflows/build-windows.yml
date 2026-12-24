@@ -29,5 +29,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: tts-server-windows-cpu
-          path: build/Release/
+          path: build/
           if-no-files-found: error
