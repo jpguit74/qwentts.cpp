@@ -1,0 +1,33 @@
+
+name: Build tts-server Windows CPU
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          ref: 5916bf7c79dbb4e66fc059cdc507a79a23a28bb4
+          submodules: recursive
+
+      - name: Configure CMake
+        run: >
+          cmake -S . -B build -A x64
+          -DGGML_NATIVE=OFF
+          -DGGML_BACKEND_DL=ON
+          -DGGML_CPU_ALL_VARIANTS=ON
+
+      - name: Compile tts-server
+        run: cmake --build build --config Release --target tts-server --parallel 4
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: tts-server-windows-cpu
+          path: build/Release/
+          if-no-files-found: error
