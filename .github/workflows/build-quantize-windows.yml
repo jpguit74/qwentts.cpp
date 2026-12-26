@@ -20,8 +20,10 @@ jobs:
       - name: Build quantize
         run: cmake --build build --config Release --target quantize --parallel
 
-      - name: Upload quantize.exe
+      - name: Upload quantize and DLLs
         uses: actions/upload-artifact@v4
         with:
           name: quantize-windows
-          path: build/Release/quantize.exe
+          path: |
+            build/Release/quantize.exe
+            build/Release/*.dll
