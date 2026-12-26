@@ -1,0 +1,27 @@
+
+name: Build quantize Windows
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure CMake
+        run: cmake -B build -S . -A x64
+
+      - name: Build quantize
+        run: cmake --build build --config Release --target quantize --parallel
+
+      - name: Upload quantize.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: quantize-windows
+          path: build/Release/quantize.exe
