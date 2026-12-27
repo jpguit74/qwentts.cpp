@@ -1,0 +1,144 @@
+
+name: Build Qwen TTS Windows CUDA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Windows CUDA 12.4
+    runs-on: windows-2022
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout source and submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install CUDA Toolkit 12.4
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $cudaRoot = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.4"
+          $downloadRoot = "$env:RUNNER_TEMP\cuda-redist"
+
+          New-Item -ItemType Directory -Force -Path $cudaRoot | Out-Null
+          New-Item -ItemType Directory -Force -Path $downloadRoot | Out-Null
+
+          $packages = @(
+            @{ name = "cuda_cudart"; version = "12.4.127" },
+            @{ name = "cuda_nvcc"; version = "12.4.131" },
+            @{ name = "cuda_nvrtc"; version = "12.4.127" },
+            @{ name = "libcublas"; version = "12.4.5.8" },
+            @{ name = "cuda_cccl"; version = "12.4.127" }
+          )
+
+          foreach ($package in $packages) {
+            $archive = "$($package.name)-windows-x86_64-$($package.version)-archive.zip"
+            $url = "https://developer.download.nvidia.com/compute/cuda/redist/$($package.name)/windows-x86_64/$archive"
+
+            $zipPath = Join-Path $downloadRoot $archive
+            $extractPath = Join-Path $downloadRoot $package.name
+
+            Write-Host "Downloading $archive"
+            Invoke-WebRequest -Uri $url -OutFile $zipPath
+
+            Expand-Archive -LiteralPath $zipPath -DestinationPath $extractPath -Force
+
+            $packageDir = Get-ChildItem -LiteralPath $extractPath -Directory | Select-Object -First 1
+
+            if (-not $packageDir) {
+              throw "Archive structure not recognized: $archive"
+            }
+
+            Copy-Item -Path "$($packageDir.FullName)\*" -Destination $cudaRoot -Recurse -Force
+          }
+
+          "CUDA_PATH=$cudaRoot" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "CUDAToolkit_ROOT=$cudaRoot" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "$cudaRoot\bin" | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+
+          & "$cudaRoot\bin\nvcc.exe" --version
+
+      - name: Install Ninja
+        run: choco install ninja -y --no-progress
+
+      - name: Configure and compile
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          if errorlevel 1 exit /b 1
+
+          cmake -S . -B build -G "Ninja Multi-Config" ^
+            -DCUDAToolkit_ROOT="%CUDA_PATH%" ^
+            -DBUILD_SHARED_LIBS=ON ^
+            -DGGML_BACKEND_DL=ON ^
+            -DGGML_NATIVE=OFF ^
+            -DGGML_CUDA=ON ^
+            -DGGML_CUDA_CCCL_VERSION=v3.4.3
+
+          if errorlevel 1 exit /b 1
+
+          cmake --build build --config Release --target tts-server --parallel 2
+
+      - name: Package Windows CUDA server
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $exe = Get-ChildItem -Path build -Filter tts-server.exe -Recurse |
+            Where-Object { $_.FullName -match '\\Release\\' } |
+            Select-Object -First 1
+
+          if (-not $exe) {
+            throw "tts-server.exe not found"
+          }
+
+          $sourceDir = $exe.Directory.FullName
+          $dist = "$env:GITHUB_WORKSPACE\dist"
+
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+
+          Copy-Item $exe.FullName $dist
+
+          Get-ChildItem -Path $sourceDir -Filter *.dll |
+            Copy-Item -Destination $dist
+
+          if (-not (Test-Path "$dist\ggml-cuda.dll")) {
+            throw "CUDA backend ggml-cuda.dll is missing"
+          }
+
+          if (-not (Get-ChildItem $dist -Filter "ggml-cpu*.dll")) {
+            throw "CPU fallback backend is missing"
+          }
+
+          foreach ($pattern in @(
+            "cudart64_*.dll",
+            "cublas64_*.dll",
+            "cublasLt64_*.dll"
+          )) {
+            $files = Get-ChildItem "$env:CUDA_PATH\bin" -Filter $pattern
+
+            if (-not $files) {
+              throw "Missing CUDA runtime dependency: $pattern"
+            }
+
+            $files | Copy-Item -Destination $dist
+          }
+
+          Compress-Archive -Path "$dist\*" `
+            -DestinationPath "$env:GITHUB_WORKSPACE\qwentts-windows-cuda.zip" `
+            -Force
+
+      - name: Upload compiled server
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwentts-windows-cuda
+          path: qwentts-windows-cuda.zip
+          if-no-files-found: error
+          retention-days: 14
