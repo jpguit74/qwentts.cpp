@@ -35,7 +35,12 @@ jobs:
             @{ name = "cuda_nvcc"; version = "12.4.131" },
             @{ name = "cuda_nvrtc"; version = "12.4.127" },
             @{ name = "libcublas"; version = "12.4.5.8" },
-            @{ name = "cuda_cccl"; version = "12.4.127" }
+            @{ name = "cuda_cccl"; version = "12.4.127" },
+            @{ name = "cuda_nvtx"; version = "12.4.127" },
+            @{ name = "cuda_profiler_api"; version = "12.4.127" },
+            @{ name = "visual_studio_integration"; version = "12.4.127" },
+            @{ name = "cuda_nvprof"; version = "12.4.127" },
+            @{ name = "cuda_nvml_dev"; version = "12.4.127" }
           )
 
           foreach ($package in $packages) {
@@ -50,13 +55,15 @@ jobs:
 
             Expand-Archive -LiteralPath $zipPath -DestinationPath $extractPath -Force
 
-            $packageDir = Get-ChildItem -LiteralPath $extractPath -Directory | Select-Object -First 1
+            $packageDir = Get-ChildItem -LiteralPath $extractPath -Directory |
+              Select-Object -First 1
 
             if (-not $packageDir) {
               throw "Archive structure not recognized: $archive"
             }
 
-            Copy-Item -Path "$($packageDir.FullName)\*" -Destination $cudaRoot -Recurse -Force
+            Copy-Item -Path "$($packageDir.FullName)\*" `
+              -Destination $cudaRoot -Recurse -Force
           }
 
           "CUDA_PATH=$cudaRoot" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
@@ -76,15 +83,14 @@ jobs:
 
           cmake -S . -B build -G "Ninja Multi-Config" ^
             -DCUDAToolkit_ROOT="%CUDA_PATH%" ^
-            -DBUILD_SHARED_LIBS=ON ^
-            -DGGML_BACKEND_DL=ON ^
             -DGGML_NATIVE=OFF ^
-            -DGGML_CUDA=ON ^
-            -DGGML_CUDA_CCCL_VERSION=v3.4.3
+            -DGGML_CUDA=ON
 
           if errorlevel 1 exit /b 1
 
           cmake --build build --config Release --target tts-server --parallel 2
+
+          if errorlevel 1 exit /b 1
 
       - name: Package Windows CUDA server
         shell: pwsh
@@ -109,26 +115,29 @@ jobs:
           Get-ChildItem -Path $sourceDir -Filter *.dll |
             Copy-Item -Destination $dist
 
-          if (-not (Test-Path "$dist\ggml-cuda.dll")) {
-            throw "CUDA backend ggml-cuda.dll is missing"
+          # Include CUDA runtime DLLs.
+          $cudaDlls = Get-ChildItem -Path "$env:CUDA_PATH\bin" -Filter *.dll
+
+          if (-not $cudaDlls) {
+            throw "No CUDA runtime DLLs found"
           }
 
-          if (-not (Get-ChildItem $dist -Filter "ggml-cpu*.dll")) {
-            throw "CPU fallback backend is missing"
-          }
+          $cudaDlls | Copy-Item -Destination $dist -Force
 
+          # Check essential CUDA runtime libraries.
           foreach ($pattern in @(
             "cudart64_*.dll",
             "cublas64_*.dll",
             "cublasLt64_*.dll"
           )) {
-            $files = Get-ChildItem "$env:CUDA_PATH\bin" -Filter $pattern
-
-            if (-not $files) {
+            if (-not (Get-ChildItem -Path $dist -Filter $pattern)) {
               throw "Missing CUDA runtime dependency: $pattern"
             }
+          }
 
-            $files | Copy-Item -Destination $dist
+          # Check that the server executable is present.
+          if (-not (Test-Path "$dist\tts-server.exe")) {
+            throw "Server executable missing from package"
           }
 
           Compress-Archive -Path "$dist\*" `
