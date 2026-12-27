@@ -55,15 +55,22 @@ jobs:
 
             Expand-Archive -LiteralPath $zipPath -DestinationPath $extractPath -Force
 
-            $packageDir = Get-ChildItem -LiteralPath $extractPath -Directory |
-              Select-Object -First 1
+            $packageDirs = @(Get-ChildItem -LiteralPath $extractPath -Directory)
 
-            if (-not $packageDir) {
-              throw "Archive structure not recognized: $archive"
+            if ($packageDirs.Count -ne 1) {
+              throw "Unexpected archive structure: $archive"
             }
 
-            Copy-Item -Path "$($packageDir.FullName)\*" `
+            Copy-Item -Path "$($packageDirs[0].FullName)\*" `
               -Destination $cudaRoot -Recurse -Force
+          }
+
+          if (-not (Test-Path "$cudaRoot\bin\nvcc.exe")) {
+            throw "CUDA compiler nvcc.exe is missing"
+          }
+
+          if (-not (Test-Path "$cudaRoot\include\cuda_runtime.h")) {
+            throw "CUDA runtime headers are missing"
           }
 
           "CUDA_PATH=$cudaRoot" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
@@ -71,6 +78,10 @@ jobs:
           "$cudaRoot\bin" | Out-File $env:GITHUB_PATH -Append -Encoding utf8
 
           & "$cudaRoot\bin\nvcc.exe" --version
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "CUDA compiler verification failed"
+          }
 
       - name: Install Ninja
         run: choco install ninja -y --no-progress
@@ -83,6 +94,8 @@ jobs:
 
           cmake -S . -B build -G "Ninja Multi-Config" ^
             -DCUDAToolkit_ROOT="%CUDA_PATH%" ^
+            -DBUILD_SHARED_LIBS=ON ^
+            -DGGML_BACKEND_DL=OFF ^
             -DGGML_NATIVE=OFF ^
             -DGGML_CUDA=ON
 
@@ -112,11 +125,29 @@ jobs:
 
           Copy-Item $exe.FullName $dist
 
-          Get-ChildItem -Path $sourceDir -Filter *.dll |
-            Copy-Item -Destination $dist
+          $backendDlls = @(
+            "ggml-cuda.dll",
+            "ggml-cpu.dll",
+            "ggml-base.dll",
+            "ggml.dll"
+          )
 
-          # Include CUDA runtime DLLs.
-          $cudaDlls = Get-ChildItem -Path "$env:CUDA_PATH\bin" -Filter *.dll
+          foreach ($dll in $backendDlls) {
+            $dllPath = Join-Path $sourceDir $dll
+
+            if (-not (Test-Path $dllPath)) {
+              throw "Required GGML backend/library missing: $dll"
+            }
+
+            Copy-Item $dllPath -Destination $dist -Force
+          }
+
+          # Copy all other DLLs produced beside the executable.
+          Get-ChildItem -Path $sourceDir -Filter *.dll -File |
+            Copy-Item -Destination $dist -Force
+
+          # Include CUDA runtime and dependent DLLs.
+          $cudaDlls = Get-ChildItem -Path "$env:CUDA_PATH\bin" -Filter *.dll -File
 
           if (-not $cudaDlls) {
             throw "No CUDA runtime DLLs found"
@@ -130,7 +161,7 @@ jobs:
             "cublas64_*.dll",
             "cublasLt64_*.dll"
           )) {
-            if (-not (Get-ChildItem -Path $dist -Filter $pattern)) {
+            if (-not (Get-ChildItem -Path $dist -Filter $pattern -File)) {
               throw "Missing CUDA runtime dependency: $pattern"
             }
           }
@@ -143,6 +174,10 @@ jobs:
           Compress-Archive -Path "$dist\*" `
             -DestinationPath "$env:GITHUB_WORKSPACE\qwentts-windows-cuda.zip" `
             -Force
+
+          if (-not (Test-Path "$env:GITHUB_WORKSPACE\qwentts-windows-cuda.zip")) {
+            throw "ZIP archive creation failed"
+          }
 
       - name: Upload compiled server
         uses: actions/upload-artifact@v4
